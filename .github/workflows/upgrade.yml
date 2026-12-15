@@ -19,7 +19,9 @@ jobs:
       - name: Install OLM
         run: |
           make sdkbin LOCALBIN=/tmp
-          /tmp/operator-sdk olm install
+          # retried because operator-sdk downloads the OLM manifests from
+          # github.com releases, which can be rate-limited on shared runner IPs
+          .ci/scripts/retry.sh 5 /tmp/operator-sdk olm install
         shell: bash
       - uses: actions/checkout@v5
         with:

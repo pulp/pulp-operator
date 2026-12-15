@@ -87,7 +87,9 @@ jobs:
       - name: Install OLM
         run: |
           make sdkbin OPERATOR_SDK_VERSION=v1.31.0 LOCALBIN=/tmp
-          /tmp/operator-sdk olm install --version v0.31.0
+          # retried because operator-sdk downloads the OLM manifests from
+          # github.com releases, which can be rate-limited on shared runner IPs
+          .ci/scripts/retry.sh 5 /tmp/operator-sdk olm install --version v0.31.0
         shell: bash
       - uses: actions/checkout@v5
       - name: Install Pulp CRD
@@ -158,6 +160,17 @@ jobs:
         with:
           go-version-file: 'go.mod'
           cache: false
+      # setup-envtest fetches its version index from raw.githubusercontent.com
+      # and the envtest binaries from github.com releases, which are rate
+      # limited on shared runner IPs. Once the assets are present in bin/
+      # setup-envtest works fully offline, so a cache hit avoids those
+      # downloads entirely. hashFiles('Makefile') keeps the cache in sync with
+      # the tool versions (and ENVTEST_K8S_VERSION) pinned in the Makefile.
+      - name: Cache envtest assets and local tools
+        uses: actions/cache@v4
+        with:
+          path: bin
+          key: envtest-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Makefile') }}
       - name: Check code format and generate manifests
         run: |
           make test
