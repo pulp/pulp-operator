@@ -240,12 +240,33 @@ KUSTOMIZE_VERSION ?= v3.8.7
 CONTROLLER_TOOLS_VERSION ?= v0.16.5
 CRD_MARKDOWN_VERSION ?= v0.0.3
 OPERATOR_SDK_VERSION ?= v1.31.0
+# setup-envtest is pinned (instead of @latest) for reproducibility; it is
+# installed from the Go module proxy, which is not subject to GitHub rate
+# limits. Note that fetching the envtest binaries themselves still talks to
+# GitHub (its index is on raw.githubusercontent.com), so CI caches bin/ to
+# avoid re-downloading them.
+SETUP_ENVTEST_VERSION ?= v0.25.3
 
-KUSTOMIZE_INSTALL_SCRIPT ?= "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh"
+# Build kustomize from source fetched through the Go module proxy
+# (proxy.golang.org) instead of downloading anything from GitHub:
+#   * the old install_kustomize.sh queried api.github.com anonymously and
+#     GitHub-hosted runners share that per-IP rate limit across the whole
+#     Actions fleet, which made CI fail with "Github rate-limiter failed the
+#     request. Either authenticate or wait a couple of minutes."
+#   * even pinned release-asset downloads still go through github.com, which
+#     can also be rate-limited on shared runner IPs; the Go module proxy is
+#     not subject to GitHub rate limits
+#   * building the exact same version (v3.8.7) produces byte-identical output
+#     to the official release binary
+KUSTOMIZE_MODULE ?= sigs.k8s.io/kustomize/kustomize/v3
 .PHONY: kustomize
-kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
+kustomize: golang $(KUSTOMIZE) ## Build kustomize locally (from the Go module proxy) if necessary.
 $(KUSTOMIZE): $(LOCALBIN)
-	test -s $(LOCALBIN)/kustomize || { curl -s $(KUSTOMIZE_INSTALL_SCRIPT) | bash -s -- $(subst v,,$(KUSTOMIZE_VERSION)) $(LOCALBIN); }
+	test -s $(LOCALBIN)/kustomize || { \
+		go mod download $(KUSTOMIZE_MODULE)@$(KUSTOMIZE_VERSION) ;\
+		cd $$(go env GOMODCACHE)/$(KUSTOMIZE_MODULE)@$(KUSTOMIZE_VERSION) && \
+		go build -o $(abspath $(LOCALBIN)/kustomize) . ;\
+	}
 
 .PHONY: controller-gen
 controller-gen: golang $(CONTROLLER_GEN) ## Download controller-gen locally if necessary.
@@ -260,17 +281,23 @@ $(CRD_MARKDOWN): $(LOCALBIN)
 .PHONY: envtest
 envtest: $(ENVTEST) ## Download envtest-setup locally if necessary.
 $(ENVTEST): $(LOCALBIN)
-	test -s $(LOCALBIN)/setup-envtest || GOBIN=$(LOCALBIN) go install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest
+	test -s $(LOCALBIN)/setup-envtest || GOBIN=$(LOCALBIN) go install sigs.k8s.io/controller-runtime/tools/setup-envtest@$(SETUP_ENVTEST_VERSION)
 
+# operator-sdk is extracted from the official quay.io/operator-framework
+# image instead of being downloaded from GitHub releases to avoid GitHub
+# rate limits in CI. The image ships the same official release binary
+# (at /usr/local/bin/operator-sdk) for the pinned version.
+OPERATOR_SDK_IMAGE ?= quay.io/operator-framework/operator-sdk:$(OPERATOR_SDK_VERSION)
 .PHONY: sdkbin
-sdkbin: ## Download operator-sdk locally if necessary, preferring the $(pwd)/bin path over global if both exist.
+sdkbin: ## Extract operator-sdk from the official quay.io image, preferring the $(pwd)/bin path over global if both exist.
 ifeq (,$(wildcard $(SDK_BIN)))
 ifeq (,$(shell which operator-sdk 2>/dev/null))
 	@{ \
 	set -e ;\
 	mkdir -p $(dir $(SDK_BIN)) ;\
-	OS=$(shell go env GOOS) && ARCH=$(shell go env GOARCH) && \
-	curl -sSLo $(SDK_BIN) https://github.com/operator-framework/operator-sdk/releases/download/$(OPERATOR_SDK_VERSION)/operator-sdk_$${OS}_$${ARCH} ;\
+	cid=`$(CONTAINER_TOOL) create $(OPERATOR_SDK_IMAGE)` ;\
+	$(CONTAINER_TOOL) cp $$cid:/usr/local/bin/operator-sdk $(SDK_BIN) ;\
+	$(CONTAINER_TOOL) rm $$cid > /dev/null ;\
 	chmod +x $(SDK_BIN) ;\
 	}
 else
@@ -298,16 +325,24 @@ bundle-push: ## Push the bundle image.
 bundle-check: sdkbin kustomize
 	$(KUSTOMIZE) build config/manifests | $(SDK_BIN) generate bundle -q --output-dir=/tmp/bundle --overwrite=false --version $(VERSION) $(BUNDLE_METADATA_OPTS)
 
+# opm is extracted from the official quay.io/operator-framework/opm image
+# instead of being downloaded from GitHub releases to avoid GitHub rate
+# limits in CI. quay.io only publishes opm >= v1.50.0 (no v1.23.0 image),
+# but `opm index add` (sqlite mode, used by catalog-build) is still fully
+# supported in v1.50.0.
+OPM_VERSION ?= v1.50.0
+OPM_IMAGE ?= quay.io/operator-framework/opm:$(OPM_VERSION)
 .PHONY: opm
 OPM = ./bin/opm
-opm: ## Download opm locally if necessary.
+opm: ## Extract opm locally from the official quay.io image if necessary.
 ifeq (,$(wildcard $(OPM)))
 ifeq (,$(shell which opm 2>/dev/null))
 	@{ \
 	set -e ;\
 	mkdir -p $(dir $(OPM)) ;\
-	OS=$(shell go env GOOS) && ARCH=$(shell go env GOARCH) && \
-	curl -sSLo $(OPM) https://github.com/operator-framework/operator-registry/releases/download/v1.23.0/$${OS}-$${ARCH}-opm ;\
+	cid=`$(CONTAINER_TOOL) create $(OPM_IMAGE)` ;\
+	$(CONTAINER_TOOL) cp $$cid:/bin/opm $(OPM) ;\
+	$(CONTAINER_TOOL) rm $$cid > /dev/null ;\
 	chmod +x $(OPM) ;\
 	}
 else

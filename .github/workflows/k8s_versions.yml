@@ -227,15 +227,20 @@ jobs:
           fi
         shell: bash
       - name: Install eksctl
+        # pinned version + curl retries: GitHub release-asset downloads can
+        # still be rate-limited on shared runner IPs
         run: |
-          curl "https://github.com/eksctl-io/eksctl/releases/latest/download/eksctl_$(uname -s)_amd64.tar.gz" --silent --location | tar xz -C /tmp
+          set -o pipefail
+          EKSCTL_VERSION=v0.234.0
+          curl --silent --show-error --fail --location --retry 5 --retry-delay 2 --retry-all-errors \
+            "https://github.com/eksctl-io/eksctl/releases/download/${EKSCTL_VERSION}/eksctl_$(uname -s)_amd64.tar.gz" | tar xz -C /tmp
           sudo install -m 0755 /tmp/eksctl /usr/local/bin/eksctl
         shell: bash
       - name: Install yq
+        # installed from the Go module proxy to avoid GitHub rate limits
         run: |
-          VERSION=v4.40.5
-          BINARY=yq_linux_amd64
-          wget https://github.com/mikefarah/yq/releases/download/${VERSION}/${BINARY}.tar.gz -O - | tar xz && sudo mv ${BINARY} /usr/bin/yq
+          GOBIN=/tmp go install github.com/mikefarah/yq/v4@v4.40.5
+          sudo install -m 0755 /tmp/yq /usr/bin/yq
         shell: bash
       - name: Install eksctl-anywhere
         run: |
